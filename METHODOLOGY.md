@@ -1,268 +1,82 @@
-# The Combined Model — Scarcity-Equilibrium × Superforecasting for Metaculus
+# Method
 
-*Two engines, one number.* A **statistical outside view** (reference-class base rates +,
-for cascade questions, the Scarcity Equilibrium network simulator) and an **LLM inside
-view** (mechanism reasoning + live web evidence), fused in log-odds and calibrated
-against overconfidence. No single method carries a forecast; the pipeline does.
+Order matters. Write each number down before moving to the next step.
 
-This file is the protocol. The math lives in `aggregate.py` (fusion/calibration) and
-`scarcity.py` (the network simulator). `forecast.py` runs a question end-to-end.
+1. **Pin the question.** Exact wording, source, date. Then check whether it has *already*
+   happened. The example map's headline, storage under $150/kWh, was already at $109.
+2. **Start outside.** `ReferenceClass(k, n)` for cases, `Rate(events, years)` for "by date".
+   Count independent cases: twelve quarters of one war are not twelve cases.
+3. **Research, then judge.** For each fact ask how likely you would see it if YES, and if NO.
+   Put facts with one cause in one `group`. Search for reasons you are wrong.
+4. **Repeat it separately.** Five or more independent passes, take the median. A panel earned a
+   weight of 0.66, a single pass 0.47, an unresearched opinion none.
+5. **Combine with the crowd.** `python forecast.py pool --crowd .25 --own .40 --research panel`
+6. **Link it if it depends on other questions.** In the dashboard, or `forecast.py map`. Read *what to watch* for where to
+   spend research time, and *unlikely but big* for what a probability-weighted ranking hides.
+   Use "I made it happen" for decisions and "I learned it happened" for news: they differ.
+7. **Run Scarcity Equilibrium** for shortages that spread over time, with delays or feedback. It needs a base rate.
+8. **If size matters, forecast size.** Below.
+9. **Log before it resolves.** `forecast.py log`, then `resolve`, then `score`.
 
----
+## Black swans
 
-## 0. Why this shape
+No model lists the event nobody thought of. These limit the damage:
 
-Metaculus is scored by a **log score** (proper scoring rule): you are rewarded for being
-*calibrated*, not for being bold. The two things that move a track record most are
-(1) starting from the right base rate and (2) not being overconfident. The Scarcity
-Equilibrium framework is a specialist tool — it is excellent for the *subset* of
-questions about shortages/excesses propagating through coupled domains, and irrelevant
-for most others. So it is wired in as **one inside-view route**, not the whole model.
+- **Nothing is impossible.** Forecasts stop at 0.26%. Crowds beyond 0.5% or 99.5% were surprised 0 times in 194,
+  which cannot support a stronger claim.
+- **"Never happened" is a rate**, not a zero.
+- **Look past the worst case on record.** `tails.py` fits the extremes separately. If its shape
+  `xi` is 0.5 or more, averages and standard deviations mislead; at 1 or more an average does not exist.
+- **Being right on yes/no is not being safe.** A 1% event that ruins you outranks a 40% event that
+  annoys you. Ask what you lose, not only how likely it is.
+- **Rare-event skill cannot be shown by a track record.** Prefer positions that survive being wrong.
 
-The design principle: **the LLM proposes, the statistics dispose.** I (Claude) do the
-things models are good at — picking reference classes, reading current evidence, writing
-down mechanisms and network structure. The code does the things humans are bad at —
-combining several probabilities coherently, propagating uncertainty, and resisting the
-pull to 0 or 1.
+## Sources
 
----
+- Satopää et al. (2014): averaging in log-odds, and when to extremize. arxiv.org/abs/1406.2148
+- Mellers et al. (2015) and the AI Impacts review of the Good Judgment Project: reference classes,
+  frequent updating and teams. aiimpacts.org/evidence-on-good-forecasting-practices-from-the-good-judgment-project
+- Taleb (2020), binary forecasts against real payoffs. arxiv.org/abs/1907.11162 (abstract read)
+- Taleb, Bar-Yam, Cirillo (2022), point forecasts under fat tails. arxiv.org/abs/2007.16096 (summary read)
+- Beutel, List and von Schweinitz, Bundesbank discussion paper 48/2018: simple logit models beat machine learning at predicting banking
+  crises they had not seen, despite fitting the past less well. The reason every setting here is scored on later dates. (Search summary read)
+- Tetlock, Lu and Mellers (2022), on superforecasting and black swans, and Taleb's reply, arxiv.org/abs/2301.10985: a yes/no chance says
+  little about the size of a rare move. The reason extremes are shown beside the forecast, not mixed into it. (Search summaries read)
+- Forecasting Research Institute, conditional trees: linked questions made on purpose were on average nine times more informative than popular platform
+  questions. It tested informativeness, not accuracy, so linked forecasts do not change the number here. (Search summary read)
+- ForecastBench, Forecasting Research Institute, CC BY-SA 4.0. github.com/forecastingresearch/forecastbench-datasets
+- Metaculus Radiant: the map idea. Its documentation refused automated access, so this is an
+  independent design, not a copy of its maths.
 
-## 1. The pipeline
+## Scarcity Equilibrium (`engine/scarcity.py`)
 
-```
-  (1) Parse & classify          →  binary? date-conditioned? cascade-shaped?
-  (2) Outside view              →  reference class → base rate → time-adjust      [P_base]
-  (3) Community prior           →  read the Metaculus community prediction        [P_comm]
-  (4) Inside view               →  Route A: decomposition / evidence              [P_inside]
-                                   Route B: Scarcity network + Monte Carlo
-  (5) Evidence sweep            →  web search; update each estimate
-  (6) Fuse → calibrate          →  log-odds precision-weighted pool + anti-overconf
-  (7) Record & pre-register     →  final p + CI, "what would change my mind", score later
-```
+The framework's state equation, dead-band, delays and adaptive set points, with three changes that make it usable:
 
-Each numbered step maps to a function or section below.
+1. **The scale means something.** 0.5 is normal and 0.35 is the worst 1 in 10. Domains with data are compared with their own previous five years.
+2. **The breaking line is solved for, not chosen.** The network runs in ordinary conditions and the line goes where the event
+   happens as often as the base rate says. Then it runs from today's conditions. With nothing unusual it returns the base rate.
+3. **Links are estimated where both ends have data**, starting from the judged strength.
 
----
+Loop strength divides each link by the recovery speed of the domain it enters. The framework's section 4.6 leaves that out, which
+makes the result depend on the time unit; its own Jacobian in section 4.8 gives the version used here.
 
-## 2. Step 1 — Classify the question (and decide if the network earns its keep)
+**Tested by replay** on 862 US events since 1970 and 1,896 questions about prices and statistics. It helped on recessions, jobs and
+output, did nothing measurable for prices and statistics, and hurt on market shocks since 2000. Half of the best replayed share of its shift is used for each kind.
+Tables and caveats are in `AUDIT.md`. **Untested** on wars, famines, elections and anything else with no long record.
+The ledger stores `without`, the forecast made without the network, so its value can be measured as questions settle.
 
-Write down the **exact resolution criterion** first. Most bad forecasts are answers to a
-slightly different question than the one that will be scored. Note the resolution date,
-the source of truth, and any edge cases ("resolves YES if X *announces*" ≠ "if X *ships*").
+## Data questions (`engine/series.py`)
 
-Then route the inside view. Use the **Scarcity Equilibrium network (Route B)** only when
-the question has *all four* of these; otherwise use Route A.
+For "will X be above L by date D", two forecasts are averaged in log-odds:
 
-| Test | Route B (network) if… |
-|---|---|
-| **Coupled domains** | the outcome depends on ≥3 measurable domains that influence each other |
-| **Propagation** | the mechanism of interest is a shock *spreading* (shortage→shortage, panic→failure) |
-| **Feedback** | there is at least one plausible reinforcing or balancing loop |
-| **Lag** | timing matters and effects arrive with delays you can estimate |
+1. **History**: what the series did over every past window of the same length. Keeps the long-run trend.
+2. **Volatility**: 4,000 paths built from blocks of its own past surprises, scaled to today's volatility, which fades back to normal with a 250-step half-life. No trend.
 
-Canonical Route-B questions: banking/liquidity contagion, drug/supply-chain shortage
-cascades, grid stress under a heat dome, fertility/housing/time cascades, refugee/food/
-price spirals. Canonical Route-A questions: "will X win the election", "will model Y beat
-benchmark Z by date", "will this treaty be signed" — single-shot events with no cascade.
+The volatility decay (0.90), half-life (250) and equal averaging were tested in `series_check.py`.
+Every report replays the method on the same series and compares it with a normal curve and a coin flip.
+On 24 trial setups across 8 series it scored better than the normal curve in most and about level in the rest.
 
-> If in doubt, run Route A. A network you can't parameterize is worse than an honest base
-> rate. The framework itself warns: an unidentifiable model is a guess with extra steps.
-
----
-
-## 3. Step 2 — Outside view (P_base)
-
-1. **Pick a reference class.** The set of past situations "like this one." Prefer the
-   narrowest class you still have ≥5–10 data points for. Write down *k events / n cases*.
-2. **Base rate = k/n**, but carry the uncertainty: `aggregate.BaseRate(k, n)` gives the
-   Beta-posterior mean and a 90% band. Small n ⇒ wide band ⇒ the fuser trusts it less
-   (its `.precision()` is the weight).
-3. **Time-adjust** for "will X happen *by* date D" questions. A base rate is usually a
-   *per-period hazard*; convert to a cumulative probability over the horizon with
-   `aggregate.survival_prob(rate, n_periods)`. Getting the horizon right is often a bigger
-   correction than getting the rate right.
-4. **Status-quo anchor.** Most things that can be phrased as "will something change" don't,
-   within a typical Metaculus horizon. When unsure, the base rate for *change* is low.
-
-The base rate is where you *start*, never where you stop. But a forecast that never
-touches one is unmoored.
-
----
-
-## 4. Step 3 — The community prior (P_comm)
-
-The Metaculus community prediction is a **strong, hard-to-beat prior** — an aggregate of
-many forecasters with a good track record. Treat it as a Bayesian prior, not as the
-answer and not as noise.
-
-- **Weight it heavily** in the fusion (precision 3–6) when the question has been open a
-  while and has many predictors; less for brand-new or thinly-traded questions.
-- **You are allowed to deviate** only when you can name a *specific* reason the crowd is
-  wrong here: fresh evidence it hasn't priced, a reference class it's ignoring, or a
-  mechanism (often a Route-B cascade) it's under-weighting. Write that reason down. If you
-  can't, your number should sit close to the community.
-- After fusing, an optional `toward_community(p, p_comm, pull=0.15–0.35)` shrink protects
-  the score when your edge is real but modest. Default pull 0.25 unless you have a strong,
-  specific edge.
-
-> Beating the community is *supposed* to be hard. A model that always agrees adds nothing;
-> a model that always disagrees is overconfident. Deviate on evidence, not on vibes.
-
----
-
-## 5. Step 4B — The Scarcity Equilibrium network in practice
-
-When Route B fires, build the model in `scarcity.py` and let Monte Carlo produce P_inside.
-
-1. **Nodes (5–10).** One measurable proxy per domain. `x∈[0,1]`: 0 = severe scarcity,
-   0.5 = baseline, 1 = severe excess. Define what the bounds mean in natural units.
-2. **Edges.** For each ordered pair, the sign of `c` (does *j*'s excess raise or lower
-   *i*?), a magnitude (L/M/H → ≈0.2/0.4/0.7), and a lag `τ` from domain knowledge.
-   `c>0` = spillover/propagation; `c<0` = competition/zero-sum.
-3. **Map the outcome to a node condition.** The Metaculus question becomes a statement
-   like "domain *T* breaches x≤0.3 before the horizon." That is the event you count.
-4. **Run Monte Carlo, not a single path.** This is the crucial move. The framework's #1
-   failure mode is parameter unidentifiability — you *don't* know `c`, `τ`, `α` exactly.
-   So sample them from plausible ranges (and add node noise `σ`) on every run; the
-   fraction of runs meeting the condition **is P_inside**, and its Wilson interval is an
-   honest uncertainty band. *Sensitivity analysis and probability become the same
-   computation.* (`scarcity.monte_carlo`.)
-5. **Read the loops first** (`find_loops`). A reinforcing loop with activation gain ≥ 1
-   and short lag is the tell for a fast cascade; long lag ⇒ "looks fine, then doesn't";
-   balancing loops ⇒ the system likely absorbs the shock (a valuable *non-cascade*
-   prediction — see §9).
-
-Route B outputs more than a probability: an **order** of breakage, a **time-to-effect**,
-and a **magnitude** per domain. On Metaculus these feed sub-questions and conditional
-pairs, and they are what you score yourself against later (framework §6).
-
----
-
-## 6. Step 4A — Inside view without the network
-
-For the majority of questions:
-- **Decompose.** Break the event into a chain of necessary conditions and estimate each
-  (`P = p1·p2·…`), or a Fermi estimate for quantities. Independent-ish factors multiply.
-- **Find the dominant driver** and reason explicitly about it with current evidence.
-- **Take the outside view of the inside view:** how often do plans/timelines/announcements
-  of this kind actually land on schedule? (Almost always: later and less than claimed.)
-
-Produce a single `P_inside` with an honest confidence (→ its fusion weight).
-
----
-
-## 7. Step 5 — Evidence sweep (web search protocol)
-
-Search *after* you've written down the base rate, so the base rate anchors you and the
-evidence updates you — not the reverse (avoids anchoring on the loudest recent headline).
-
-- Query for: the resolution source directly; the latest data point on each driver / node
-  proxy; recent expert base-rate-style statements; and explicitly for **disconfirming**
-  evidence ("why X won't happen by D").
-- **Weight sources** by track record and distance from the event (primary/official >
-  domain expert > generalist media > social). Prefer numbers over narratives.
-- **Recency-weight**, but beware recency *bias*: one fresh datapoint rarely overturns a
-  well-populated reference class. Move each estimate a *bounded* amount per new fact.
-- Note the date of every load-bearing fact; on Metaculus, staleness is a silent killer.
-
-Then update `P_base`, `P_comm` (has it moved?), and `P_inside` accordingly.
-
----
-
-## 8. Step 6 — Fuse and calibrate (the combined number)
-
-1. **Fuse in log-odds**, precision-weighted (`aggregate.forecast_binary`). Log-odds is the
-   right space: it treats "0.01→0.02" and "0.50→0.66" as the same one-bit update, and it
-   never lets a single confident source pin the pool at 0 or 1.
-2. **Weights = precision** (1/variance in log-odds). Guide:
-
-   | Source | Weight |
-   |---|---|
-   | Community prediction (mature, many predictors) | 3 – 6 |
-   | Solid base rate (large reference class) | 2 – 4 |
-   | Inside view / Monte Carlo with real evidence | 1 – 2 |
-   | Speculative mechanism or thin data | 0.3 – 0.8 |
-
-3. **Correlation caveat.** The fuser assumes inputs are independent observations of the
-   truth. If your base rate and your inside view lean on the *same* study, they aren't —
-   **down-weight one**, don't let the agreement fool the pool into false confidence.
-   (This is why we do *not* extremize our own three inputs; `extremize()` is only for
-   genuinely independent forecasters.)
-4. **Calibrate against overconfidence.** Apply `calibrate(p, slope=0.9)` by default — a
-   mild pull toward 0.5 that fixes the near-universal human/LLM failure of being too sure.
-   Replace 0.9 with your *fitted* slope once you have ≥30 resolved questions
-   (`score_history` builds the calibration table you fit from).
-5. **Widen for long horizons and thin models.** The further out and the flimsier the
-   parameters, the closer to 50% (or to the community) you belong. `community_pull`
-   encodes this.
-
-The output is a **point probability plus a 90% CI**. Submit the point; the CI tells you
-how much a new fact should be allowed to move you.
-
----
-
-## 9. Failure modes (framework §8), mapped to forecasting discipline
-
-| Framework failure mode | How it bites a forecast | Guardrail |
-|---|---|---|
-| Parameter unidentifiability | fake precision from guessed `c`, `τ` | Monte Carlo the ranges; report the CI, not a point |
-| Descriptive in deep scarcity | linearized gain misleads when many nodes saturate | simulate; don't trust the rules-of-thumb table alone |
-| Omitted-node risk | the real driver is outside your 5 nodes | always ask "what's outside the boundary?"; keep P off 0/1 |
-| Set-point vs objective confusion | "expectations rose" read as "conditions worsened" | separate perceived vs objective; survey data if available |
-| Loops as artifacts of a common driver | A,B co-move via hidden Z, won't respond to intervention | prefer lagged/causal evidence over raw correlation |
-| **Post-hoc fitting ≠ validation** | a model tuned to explain the past predicts nothing | **pre-register** the number + date *before* resolution |
-
-The single most important line: **a non-cascade prediction that comes true (you said the
-system absorbs the shock, and it did) is as valuable as a cascade you called.** Look for
-chances to predict *nothing happens* — the crowd systematically over-forecasts drama.
-
----
-
-## 10. Step 7 — Record, score, and improve
-
-- Log every forecast as `(question, p, resolution_date)` **before** it resolves.
-- When it resolves, append the outcome and run `aggregate.score_history` over your log:
-  mean Brier, mean log score, and a **calibration table** (predicted vs realized by
-  decile). If your 70% bucket resolves YES 55% of the time, you're overconfident — lower
-  your `calibrate` slope.
-- For Route-B questions, also score the framework's five outputs (order, timing,
-  magnitude, cross-section, policy elasticity). Getting 3/5 *pre-registered* right is
-  strong evidence; reproducing history after the fact is not.
-
-Calibration is a skill with a gradient. This loop is how the model gets better than me.
-
----
-
-## 11. The LLM's job, made explicit (the prompts I run each time)
-
-For each question, I (Claude) fill these in — this is where "LLM + web + info access"
-enters the statistical machine:
-
-- **Reference class:** "What are the last N situations most like this, and how did they
-  resolve?" → feeds `BaseRate(k, n)`.
-- **Network structure (Route B only):** "What are the 5–8 domains, the signed edges with
-  lags, and the outcome-as-node-condition?" → feeds `scarcity.Network`.
-- **Evidence:** targeted web searches per §7 → updates each estimate + source dates.
-- **Weights & correlation:** "How independent are these three inputs; who do I trust?" →
-  sets fusion weights.
-- **Sanity + red team:** "What's the strongest case I'm wrong? What node did I omit?" →
-  bounds the final away from 0/1 and sets `community_pull`.
-
-The numbers are the code's. The judgments above are mine. The forecast is the handshake.
-
----
-
-## 12. One-screen checklist
-
-```
-[ ] Exact resolution criterion + date written down
-[ ] Route A or B decided (4-part test)
-[ ] Reference class → BaseRate(k,n) → time-adjusted to the horizon
-[ ] Community prediction read + its weight set
-[ ] Inside view: decomposition (A) or network+MonteCarlo (B) → P_inside + CI
-[ ] Web sweep incl. explicit disconfirming search; source dates noted
-[ ] Fuse (log-odds, precision weights, correlation-adjusted)
-[ ] Calibrate (slope 0.9 default) + community_pull if edge is modest
-[ ] Final p + 90% CI + "what would change my mind"
-[ ] Logged for scoring BEFORE resolution
-```
+**Untested:** the share of your view that is kept (0.47 or 0.66) was fitted on forecasters who had seen the
+crowd's number. A past-data figure has not. ForecastBench has no researched, crowd-blind forecasts to fit this on.
+Measuring disagreement from the corrected crowd instead of the raw one gave the same score within noise
+(90% range -0.002 to +0.003), so the formula was left alone. The report says so when it matters.

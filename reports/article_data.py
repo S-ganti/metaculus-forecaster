@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "v1"))
 
 import cascades as C                                   # noqa: E402
 from aggregate import Estimate, forecast_binary, BaseRate   # noqa: E402

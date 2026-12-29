@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-CACHE = Path(__file__).parent / "data" / "cache"
+CACHE = Path(__file__).resolve().parents[1] / "data" / "cache"
 UA = {"User-Agent": "Mozilla/5.0 (metaculus-forecaster research script)"}
 
 

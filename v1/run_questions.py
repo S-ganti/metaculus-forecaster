@@ -112,7 +112,7 @@ def main():
     for r in rows:
         print(f"  {r['p']:6.1%}  (community {r['cp']:5.1%}, inside {r['inside']:5.1%})  {r['title'][:70]}")
 
-    rep = Path(__file__).parent / "reports"
+    rep = Path(__file__).resolve().parents[1] / "reports"
     rep.mkdir(exist_ok=True)
     md = [f"# Forecasts pre-registered {TODAY}\n",
           "| Question | Community | Inside view | **Forecast** | 90% CI |", "|---|---|---|---|---|"]
